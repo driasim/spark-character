@@ -34,6 +34,7 @@ chip is active.
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 from dataclasses import dataclass, field
@@ -42,11 +43,14 @@ from typing import Any
 
 from .prompt_guard import sanitize_prompt_text
 
+
+logger = logging.getLogger(__name__)
+
 try:  # optional dependency
     from personality_engine.loader import load_personality as _lab_load_personality  # type: ignore
     from personality_engine.schema import PersonalityChip as _LabPersonalityChip  # type: ignore
     _LAB_AVAILABLE = True
-except Exception:
+except ImportError:
     _LAB_AVAILABLE = False
     _lab_load_personality = None
     _LabPersonalityChip = None
@@ -89,10 +93,24 @@ class PersonalityChip:
 
 
 DEFAULT_CHIP_LAB_PATHS = (
+    Path(os.path.expanduser("~/.spark/modules/spark-personality-chip-labs/source/personalities")),
+    Path(os.path.expanduser("~/.spark/spark-personality-chip-labs/personalities")),
     Path(os.path.expanduser("~/Desktop/spark-personality-chip-labs/personalities")),
     Path("./personalities"),
     Path(os.path.expanduser("~/.spark/personalities")),
 )
+
+
+def default_chip_lab_paths() -> list[Path]:
+    """Return default chip search paths without unavailable or unreadable labs."""
+    paths: list[Path] = []
+    for path in DEFAULT_CHIP_LAB_PATHS:
+        if "spark-personality-chip-labs" in path.parts and not path.exists():
+            continue
+        if path.exists() and not os.access(path, os.R_OK):
+            continue
+        paths.append(path)
+    return paths
 
 
 TRAIT_FIELDS = (
@@ -282,28 +300,45 @@ def load_chip(path: str | Path) -> PersonalityChip:
     return _coerce_yaml_dict(validate_chip_yaml_spec(spec))
 
 
+def _safe_chip_id(value: str) -> str:
+    chip_id = str(value or "").strip()
+    if not chip_id:
+        raise ValueError("Personality chip id is required.")
+    if "/" in chip_id or "\\" in chip_id:
+        raise ValueError(f"Personality chip id must not contain path separators: {chip_id!r}")
+    return chip_id
+
+
 def load_chip_by_id(
     chip_id: str,
     *,
     search_paths: list[Path] | None = None,
 ) -> PersonalityChip:
     """Find a personality chip by its identity.id across known paths."""
-    paths = search_paths or list(DEFAULT_CHIP_LAB_PATHS)
+    import yaml  # type: ignore
+
+    recoverable_load_errors = (OSError, ValueError, yaml.YAMLError)
+    paths = search_paths or default_chip_lab_paths()
+    safe_chip_id = _safe_chip_id(chip_id)
     for base in paths:
         if not base.exists():
             continue
-        candidate = base / f"{chip_id}.personality.yaml"
+        candidate = base / f"{safe_chip_id}.personality.yaml"
         if candidate.exists():
-            return load_chip(candidate)
+            try:
+                return load_chip(candidate)
+            except recoverable_load_errors as exc:
+                raise ValueError(f"Personality chip file is invalid: {candidate.name}") from exc
         for entry in base.glob("*.personality.yaml"):
             try:
                 chip = load_chip(entry)
-            except Exception:
+            except recoverable_load_errors as exc:
+                logger.warning("Failed to load personality chip %s: %s", entry.name, exc)
                 continue
-            if chip.id == chip_id:
+            if chip.id == safe_chip_id:
                 return chip
     raise FileNotFoundError(
-        f"Personality chip '{chip_id}' not found in: {[str(p) for p in paths]}"
+        f"Personality chip '{safe_chip_id}' not found in: {[str(p) for p in paths]}"
     )
 
 

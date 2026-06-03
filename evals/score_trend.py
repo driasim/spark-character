@@ -111,7 +111,11 @@ def main() -> int:
     parser.add_argument("--last", type=int, default=15, help="Show this many most-recent runs")
     parser.add_argument("--compare-back", type=int, default=10, help="Compare current to N runs back for trend")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--output", type=str, help="Write output to file instead of stdout")
     args = parser.parse_args()
+
+    if args.output:
+        sys.stdout = open(args.output, "w", encoding="utf-8")
 
     history_path = Path(args.history_file)
     rows = _load(history_path, limit=args.last)
