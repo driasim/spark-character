@@ -78,7 +78,9 @@ def detect_provider_kind(provider) -> str | None:
 def validate_persona_version(version: str) -> str:
     value = str(version or "").strip()
     if not PERSONA_VERSION_PATTERN.fullmatch(value):
-        raise ValueError("Persona version must match vN, for example v8.")
+        raise ValueError(
+            f"Persona version must match vN (e.g. v8). Got: {value!r}."
+        )
     return value
 
 
@@ -107,8 +109,11 @@ def set_latest_persona_version(
     if pointer_path.exists():
         os.chmod(pointer_path, 0o666)
     temp_path = pointer_path.with_name(f".{pointer_path.name}.{os.getpid()}.tmp")
-    temp_path.write_text(f"{resolved}\n", encoding="utf-8")
-    os.replace(temp_path, pointer_path)
+    try:
+        temp_path.write_text(f"{resolved}\n", encoding="utf-8")
+        os.replace(temp_path, pointer_path)
+    finally:
+        temp_path.unlink(missing_ok=True)
     protect_latest_pointer(pointer_path)
 
     record = {
@@ -131,10 +136,12 @@ def resolve_latest_persona_version() -> str:
       2. Highest-numbered persona.vN.md file on disk.
       3. DEFAULT_PERSONA_VERSION as the final fallback.
     """
-    if LATEST_POINTER.exists():
+    try:
         text = LATEST_POINTER.read_text(encoding="utf-8").strip()
-        if text:
-            return validate_persona_version(text)
+    except FileNotFoundError:
+        text = ""
+    if text:
+        return validate_persona_version(text)
     versions: list[int] = []
     for path in ARTIFACTS_DIR.glob("persona.v*.md"):
         try:

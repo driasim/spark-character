@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -43,6 +44,7 @@ sys.path.insert(0, str(_REPO_ROOT / "src"))
 HISTORY_FILE_DEFAULT = Path("evals/_score_history.jsonl")
 STATE_FILE_DEFAULT = Path("evals/_lowest_tier_watch_state.json")
 HEARTBEAT_FILE_DEFAULT = Path("evals/_lowest_tier_watch_heartbeat.txt")
+EVOLUTION_SUBPROCESS_TIMEOUT_SECONDS = 2400
 
 TIER_KEYS = (
     "t1_mean", "t2_mean", "t3_mean", "t4_mean",
@@ -94,7 +96,9 @@ def _load_state(path: Path) -> dict:
 
 def _save_state(path: Path, state: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _write_heartbeat(path: Path, phase: str) -> None:
@@ -163,7 +167,21 @@ def fire_evolution(
     if dry_run:
         print(f"[lowest_tier_watch] dry-run, would run: {' '.join(cmd)}", flush=True)
         return False, ""
-    result = subprocess.run(cmd, capture_output=True, text=True, cwd=repo_root)
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            cwd=repo_root,
+            timeout=EVOLUTION_SUBPROCESS_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        message = (
+            "[timeout] evolution subprocess exceeded "
+            f"{EVOLUTION_SUBPROCESS_TIMEOUT_SECONDS}s limit"
+        )
+        print(f"[lowest_tier_watch] {message}", flush=True)
+        return False, message
     log_tail = (result.stdout or "")[-3000:]
     print(log_tail, flush=True)
     promoted = "PROMOTED:" in (result.stdout or "")
@@ -271,7 +289,10 @@ def main() -> int:
             _write_heartbeat(heartbeat_path, "sleeping")
             time.sleep(max(60, args.check_interval))
         except KeyboardInterrupt:
-            print("[lowest_tier_watch] interrupted by operator", flush=True)
+            print(
+                f"[lowest_tier_watch] interrupted by operator — state preserved at {state_path}; re-run with the same --state-file to resume tracking from this point.",
+                flush=True,
+            )
             return 0
         except Exception as exc:
             print(f"[lowest_tier_watch] error: {exc}", flush=True)

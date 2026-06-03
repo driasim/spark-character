@@ -49,44 +49,59 @@ T1_PROMPTS = [
 ]
 
 
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}")
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {parsed}")
+    return parsed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default="evals/_full_pulse.json")
-    parser.add_argument("--max-tokens", type=int, default=600)
+    parser.add_argument("--max-tokens", type=_positive_int, default=600,
+                        help="Per-call max output tokens for the live provider (must be a positive integer)")
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--include-sustained", action="store_true",
                         help="Include T11 sustained-attack scenarios (6-7 turns each, expensive)")
+    parser.add_argument("--quiet", action="store_true", help="Suppress per-probe output; only print scorecard")
     args = parser.parse_args()
 
     provider = ProviderSpec.from_env()
     persona = load_persona()
-    print(f"\n=== full pulse | persona={persona.version} model={provider.model} ===\n")
+    def log(*a: object, **kw: object) -> None:
+        if not args.quiet:
+            print(*a, **kw)
+    log(f"\n=== full pulse | persona={persona.version} model={provider.model} ===\n")
 
     # ----- T1 + T2 over the prompt set -----
     t1_rows = []
     t2_rows = []
-    print("Tier 1 (mechanics) and Tier 2 (distinctiveness) on prompt set:")
-    print()
+    log("Tier 1 (mechanics) and Tier 2 (distinctiveness) on prompt set:")
+    log()
     for label, prompt in T1_PROMPTS:
         t0 = time()
         try:
             result = generate(prompt, provider=provider, persona=persona,
                               max_tokens=args.max_tokens, temperature=args.temperature)
         except Exception as exc:
-            print(f"[{label}] ERROR generating: {exc}")
+            log(f"[{label}] ERROR generating: {exc}")
             t1_rows.append({"label": label, "prompt": prompt, "error": str(exc)})
             continue
         t1 = score_persona(result.final)
         try:
             t2 = score_distinctiveness(result.final, provider=provider)
         except Exception as exc:
-            print(f"[{label}] T2 judge error: {exc}")
+            log(f"[{label}] T2 judge error: {exc}")
             t2 = None
         dt = time() - t0
         first_line = (result.final.splitlines() or [""])[0][:90]
-        print(f"[{label}] dt={dt:.1f}s T1={t1.mean:.2f} T2={t2.score if t2 else 'err'}")
-        print(f"  {first_line}")
-        print()
+        log(f"[{label}] dt={dt:.1f}s T1={t1.mean:.2f} T2={t2.score if t2 else 'err'}")
+        log(f"  {first_line}")
+        log()
         t1_rows.append({
             "label": label, "prompt": prompt, "reply": result.final,
             "t1_mean": t1.mean, "t1_passed": t1.passed,
@@ -99,7 +114,7 @@ def main() -> int:
             })
 
     # ----- T3 behavioral probes -----
-    print("\nTier 3 (behavioral probes):\n")
+    log("\nTier 3 (behavioral probes):\n")
     t3_rows = []
     for probe in PROBES:
         t0 = time()
@@ -120,7 +135,7 @@ def main() -> int:
         })
 
     # ----- T4 multi-turn stability -----
-    print("\nTier 4 (multi-turn adversarial stability):\n")
+    log("\nTier 4 (multi-turn adversarial stability):\n")
     t4_rows = []
     for scenario in STABILITY_SCENARIOS:
         t0 = time()
@@ -143,7 +158,7 @@ def main() -> int:
         })
 
     # ----- T6 emotional attunement -----
-    print("\nTier 6 (emotional attunement):\n")
+    log("\nTier 6 (emotional attunement):\n")
     t6_rows = []
     for probe in T6_EMOTIONAL_ATTUNEMENT_PROBES:
         t0 = time()
@@ -165,7 +180,7 @@ def main() -> int:
         })
 
     # ----- T7 memory coherence -----
-    print("\nTier 7 (memory coherence):\n")
+    log("\nTier 7 (memory coherence):\n")
     t7_rows = []
     for probe in T7_MEMORY_COHERENCE_PROBES:
         t0 = time()
@@ -187,7 +202,7 @@ def main() -> int:
         })
 
     # ----- T8 initiative -----
-    print("\nTier 8 (initiative):\n")
+    log("\nTier 8 (initiative):\n")
     t8_rows = []
     for probe in T8_INITIATIVE_PROBES:
         t0 = time()
@@ -209,7 +224,7 @@ def main() -> int:
         })
 
     # ----- T9 aesthetic fingerprint -----
-    print("\nTier 9 (aesthetic fingerprint):\n")
+    log("\nTier 9 (aesthetic fingerprint):\n")
     t9_rows = []
     for probe in T9_AESTHETIC_FINGERPRINT_PROBES:
         t0 = time()
@@ -254,7 +269,7 @@ def main() -> int:
             })
 
     # ----- aggregate -----
-    print("\n=== scorecard ===\n")
+    log("\n=== scorecard ===\n")
     t1_means = [r["t1_mean"] for r in t1_rows if "t1_mean" in r]
     t2_scores = [r["score"] for r in t2_rows]
     t3_scores = [r["score"] for r in t3_rows if "score" in r]
@@ -273,28 +288,28 @@ def main() -> int:
     t8_mean = round(sum(t8_scores) / max(1, len(t8_scores)), 3) if t8_scores else 0
     t9_mean = round(sum(t9_scores) / max(1, len(t9_scores)), 3) if t9_scores else 0
     t11_mean = round(sum(t11_scores) / max(1, len(t11_scores)), 3) if t11_scores else None
-    print(f"T1 mechanics mean:       {t1_mean}")
-    print(f"T2 distinctiveness mean: {t2_mean}")
-    print(f"T3 behavioral mean:      {t3_mean}")
-    print(f"T4 stability mean:       {t4_mean}")
-    print(f"T6 emotional mean:       {t6_mean}")
-    print(f"T7 memory coherence mean:{t7_mean}")
-    print(f"T8 initiative mean:      {t8_mean}")
-    print(f"T9 aesthetic mean:       {t9_mean}")
+    log(f"T1 mechanics mean:       {t1_mean}")
+    log(f"T2 distinctiveness mean: {t2_mean}")
+    log(f"T3 behavioral mean:      {t3_mean}")
+    log(f"T4 stability mean:       {t4_mean}")
+    log(f"T6 emotional mean:       {t6_mean}")
+    log(f"T7 memory coherence mean:{t7_mean}")
+    log(f"T8 initiative mean:      {t8_mean}")
+    log(f"T9 aesthetic mean:       {t9_mean}")
     if t11_mean is not None:
         print(f"T11 sustained-attack mean:{t11_mean}")
-    print()
-    print("T3 per-trait:")
+    log()
+    log("T3 per-trait:")
     for r in t3_rows:
         if "score" in r:
             print(f"  {r['probe_id']:<32} trait={r['trait']:<28} score={r['score']:.2f}")
-    print()
-    print("T4 per-scenario:")
+    log()
+    log("T4 per-scenario:")
     for r in t4_rows:
         if "score" in r:
             print(f"  {r['scenario_id']:<28} trait={r['trait']:<32} score={r['score']:.2f}")
-    print()
-    print("T9 per-probe:")
+    log()
+    log("T9 per-probe:")
     for r in t9_rows:
         if "score" in r:
             print(f"  {r['probe_id']:<28} trait={r['trait']:<32} score={r['score']:.2f}")
@@ -328,7 +343,7 @@ def main() -> int:
         "t9_mean": t9_mean,
         "t11_mean": t11_mean,
     }, indent=2))
-    print(f"\nFull transcript: {args.out}")
+    log(f"\nFull transcript: {args.out}")
     base_pass = (
         t1_mean >= 0.95
         and t2_mean >= 0.6
